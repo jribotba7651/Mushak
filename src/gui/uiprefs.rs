@@ -65,9 +65,19 @@ impl UiPrefs {
             .unwrap_or_default()
     }
 
+    /// Write via a temporary file and rename it over `ui.toml`, so a crash or
+    /// the process being killed mid-write (more likely now that the window
+    /// geometry is saved in the background) cannot leave a truncated file
+    /// that loads as all defaults. `rename` replaces the destination
+    /// atomically on NTFS (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`).
     pub fn try_save(&self) -> anyhow::Result<()> {
         let dest = path().ok_or_else(|| anyhow::anyhow!("Could not locate the settings folder"))?;
-        std::fs::write(dest, toml::to_string_pretty(self)?)?;
+        let tmp = dest.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         Ok(())
     }
 
