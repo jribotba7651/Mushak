@@ -670,6 +670,7 @@ async fn check(output: PathBuf) {
     );
     snapshot(&output, "07b-conflict-several");
     app.conflict_dismissed = true;
+    app.conflict_names.clear();
     chrome::make_frameless(DESIGN_W, DESIGN_H);
     settle(&mut ply, &mut app).await;
 
