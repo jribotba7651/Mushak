@@ -1,0 +1,46 @@
+name: fork-build
+
+# Fork-only build: runs the tests and builds the portable exe for the
+# juan/* and feature branches, and uploads it as a workflow artifact.
+# No signing, no MSI/MSIX packaging, no release, no secrets.
+
+on:
+  push:
+    branches:
+      - "juan/**"
+      - "feat/**"
+      - "fix/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: mushak-${{ github.ref_name == 'juan/all-improvements' && 'all-improvements' || github.sha }}-x64
+          path: target/release/mushak.exe
+          if-no-files-found: error
