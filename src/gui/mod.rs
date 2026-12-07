@@ -706,12 +706,14 @@ const KEY_MAP: [(KeyCode, u16); 68] = [
     (KeyCode::Down, 0x28),
     (KeyCode::Tab, 0x09),
     (KeyCode::Space, 0x20),
-    // Enter, Backspace, digits, punctuation and Print Screen, so shortcuts
+    // Enter, Backspace, digits and punctuation, so shortcuts
     // such as Ctrl+/ (comment toggle) or a bare Enter can be recorded. The
     // punctuation codes are the US-layout VK_OEM_* keys Windows reports for
     // those physical keys. Navigation keys that need KEYEVENTF_EXTENDEDKEY
-    // (Delete, Home, End, ...) are left out until the injector sets it.
+    // (Delete, Home, End, ...) are left out until the injector sets it, and
+    // Print Screen too: Windows sends it no key-down, so it never registers.
     (KeyCode::Enter, 0x0D),
+    (KeyCode::KpEnter, 0x0D),
     (KeyCode::Backspace, 0x08),
     (KeyCode::Key0, 0x30),
     (KeyCode::Key1, 0x31),
@@ -734,7 +736,6 @@ const KEY_MAP: [(KeyCode, u16); 68] = [
     (KeyCode::Backslash, 0xDC),
     (KeyCode::RightBracket, 0xDD),
     (KeyCode::Apostrophe, 0xDE),
-    (KeyCode::PrintScreen, 0x2C),
 ];
 
 /// Entry point for the `--settings` subprocess.
