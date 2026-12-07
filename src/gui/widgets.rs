@@ -223,6 +223,7 @@ pub fn titlebar_buttons(ui: &mut Ui2, app: &mut App) {
         chrome::toggle_maximize();
     }
     if close {
+        app.flush_window();
         // This process *is* the settings window; the resident owns the tray and
         // keeps running.
         std::process::exit(0);

@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use ply_engine::prelude::miniquad;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -65,6 +66,11 @@ thread_local! {
     /// only restored once the pointer has moved past the drag threshold, so
     /// the first press of a double-click does not shrink it.
     static PENDING_DRAG: Cell<Option<POINT>> = const { Cell::new(None) };
+
+    /// The window's outer rect the last time it was seen neither maximised nor
+    /// minimised. Windows' own maximise (Win+Up, snap) keeps its restore rect
+    /// to itself in workspace coordinates; this is what we save instead.
+    static LAST_NORMAL_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
 }
 
 /// The main window's HWND, or `None` before the window exists.
@@ -399,16 +405,17 @@ fn window_rect(h: HWND) -> Option<RECT> {
 /// The work area (monitor minus taskbar) of the monitor the window is mostly
 /// on, in physical pixels.
 fn work_area(h: HWND) -> Option<RECT> {
+    monitor_work_area(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) })
+}
+
+fn monitor_work_area(monitor: HMONITOR) -> Option<RECT> {
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    unsafe {
-        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(monitor, &mut info)
-            .as_bool()
-            .then_some(info.rcWork)
-    }
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcWork)
 }
 
 /// Where the window sits when maximised by us on its current monitor: exactly
@@ -478,6 +485,91 @@ fn set_window_rect_framed(h: HWND, r: Option<RECT>, sizing_border: bool) {
             r.bottom - r.top,
             SET_WINDOW_POS_FLAGS(flags),
         );
+    }
+}
+
+/// The DPI the canvas is laid out at: miniquad's `dpi_scale()`, which is fixed
+/// for the life of the process and is what [`make_frameless`] scales by.
+pub fn canvas_dpi() -> u32 {
+    (96.0 * miniquad::window::dpi_scale().max(1.0)).round() as u32
+}
+
+/// The window's normal (not maximised) outer rect in physical pixels, and
+/// whether it is currently maximised, for saving. `None` while minimised,
+/// before the window exists, or when Windows maximised it before we ever saw
+/// its normal rect.
+pub fn placement() -> Option<(RECT, bool)> {
+    let h = hwnd()?;
+    if unsafe { IsIconic(h) }.as_bool() {
+        return None;
+    }
+    if unsafe { IsZoomed(h) }.as_bool() {
+        return LAST_NORMAL_RECT.get().map(|r| (r, true));
+    }
+    if is_maximized() {
+        return RESTORE_RECT.get().map(|r| (r, true));
+    }
+    let r = window_rect(h)?;
+    LAST_NORMAL_RECT.set(Some(r));
+    Some((r, false))
+}
+
+/// Put the window back where it was saved. `normal` (outer rect, physical
+/// pixels) is shrunk and moved onto the work area of the monitor it overlaps
+/// most, or the nearest one if that monitor is gone, so it always comes up
+/// fully visible. If `maximized`, the window then fills that monitor's work
+/// area with `normal` kept as the restore rect, so un-maximising goes back to
+/// it.
+pub fn restore_placement(normal: RECT, maximized: bool) {
+    let Some(h) = hwnd() else { return };
+    let monitor = unsafe { MonitorFromRect(&normal, MONITOR_DEFAULTTONEAREST) };
+    let Some(work) = monitor_work_area(monitor) else {
+        tracing::warn!("no monitor work area; keeping the default window placement");
+        return;
+    };
+    let r = fit_onto_work_area(normal, work);
+    leave_maximised(h, Some(r));
+    LAST_NORMAL_RECT.set(Some(r));
+    if maximized {
+        enter_maximised(h, r);
+    }
+    tracing::debug!(
+        "window placement restored: {}x{} at ({},{}), maximised: {maximized}",
+        r.right - r.left,
+        r.bottom - r.top,
+        r.left,
+        r.top
+    );
+}
+
+/// `r` resized from `from_dpi` to `to_dpi` about its top-left corner, so a
+/// window keeps its size in points when the display scale changed between
+/// runs.
+pub fn scale_rect_to_dpi(r: RECT, from_dpi: u32, to_dpi: u32) -> RECT {
+    if from_dpi == 0 || from_dpi == to_dpi {
+        return r;
+    }
+    let scale = |v: i32| (i64::from(v) * i64::from(to_dpi) / i64::from(from_dpi)) as i32;
+    RECT {
+        left: r.left,
+        top: r.top,
+        right: r.left + scale(r.right - r.left),
+        bottom: r.top + scale(r.bottom - r.top),
+    }
+}
+
+/// `r` shrunk to fit `work` if it is larger, then moved the least distance
+/// that puts it wholly inside.
+fn fit_onto_work_area(r: RECT, work: RECT) -> RECT {
+    let w = (r.right - r.left).clamp(1, (work.right - work.left).max(1));
+    let h = (r.bottom - r.top).clamp(1, (work.bottom - work.top).max(1));
+    let left = r.left.clamp(work.left, work.right - w);
+    let top = r.top.clamp(work.top, work.bottom - h);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
     }
 }
 
@@ -556,6 +648,36 @@ mod tests {
             rect_under_cursor(maxed, restore, p, rect(5, 5, 5, 900)),
             restore
         );
+    }
+
+    #[test]
+    fn saved_rect_on_screen_is_kept() {
+        let r = rect(100, 100, 1068, 768);
+        assert_eq!(fit_onto_work_area(r, WORK), r);
+    }
+
+    #[test]
+    fn saved_rect_off_screen_is_pulled_back() {
+        // Saved on a monitor to the left that is no longer attached.
+        let r = fit_onto_work_area(rect(-1500, 300, -532, 968), WORK);
+        assert_eq!(r, rect(0, 300, 968, 968));
+        // Hanging off the bottom-right corner.
+        let r = fit_onto_work_area(rect(1500, 900, 2468, 1568), WORK);
+        assert_eq!(r, rect(952, 372, 1920, 1040));
+    }
+
+    #[test]
+    fn saved_rect_larger_than_work_area_shrinks() {
+        let r = fit_onto_work_area(rect(-50, -50, 2500, 1600), WORK);
+        assert_eq!(r, WORK);
+    }
+
+    #[test]
+    fn saved_rect_is_rescaled_for_a_new_dpi() {
+        let r = rect(10, 20, 10 + 1452, 20 + 1002); // 968x668pt at 150%
+        assert_eq!(scale_rect_to_dpi(r, 144, 96), rect(10, 20, 978, 688));
+        assert_eq!(scale_rect_to_dpi(r, 144, 144), r);
+        assert_eq!(scale_rect_to_dpi(r, 0, 96), r);
     }
 
     #[test]

@@ -18,6 +18,34 @@ pub struct UiPrefs {
     pub accent: Accent,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub button_names: std::collections::BTreeMap<String, String>,
+    /// Where the window was when last moved, resized or closed. `None` until
+    /// the user first changes it, so a fresh install opens exactly as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowGeometry>,
+}
+
+/// The settings window's normal (not maximised) outer rect, and whether it was
+/// maximised over it.
+///
+/// Stored in *physical* pixels, in virtual-screen coordinates, together with
+/// the DPI they were measured at. Positions cannot sensibly be logical points:
+/// with per-monitor DPI there is no single logical space spanning monitors at
+/// different scales, and Win32 hands out physical pixels anyway. The DPI is
+/// that of the canvas (miniquad's `dpi_scale()`, fixed per run), so if the
+/// display scale changed between runs the size is rescaled and the window keeps
+/// its size in points, which is what Ply lays out against.
+///
+/// Every field defaults, so a hand-edited or partial table cannot make the rest
+/// of `ui.toml` (theme, button names) fail to load; a zero size is ignored.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub dpi: u32,
+    pub maximized: bool,
 }
 
 fn path() -> Option<PathBuf> {
@@ -45,5 +73,41 @@ impl UiPrefs {
         if let Err(e) = self.try_save() {
             tracing::warn!("saving ui prefs failed: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_without_window_geometry_still_load() {
+        let prefs: UiPrefs = toml::from_str("theme = \"light\"\n").unwrap();
+        assert!(prefs.window.is_none());
+    }
+
+    #[test]
+    fn window_geometry_round_trips() {
+        let prefs = UiPrefs {
+            window: Some(WindowGeometry {
+                x: -1200,
+                y: 40,
+                width: 968,
+                height: 668,
+                dpi: 144,
+                maximized: true,
+            }),
+            ..Default::default()
+        };
+        let text = toml::to_string_pretty(&prefs).unwrap();
+        let back: UiPrefs = toml::from_str(&text).unwrap();
+        assert_eq!(back.window, prefs.window);
+    }
+
+    #[test]
+    fn partial_window_table_keeps_other_prefs() {
+        let prefs: UiPrefs = toml::from_str("theme = \"light\"\n[window]\nx = 5\n").unwrap();
+        assert!(matches!(prefs.theme, Theme::Light));
+        assert_eq!(prefs.window.unwrap().width, 0);
     }
 }

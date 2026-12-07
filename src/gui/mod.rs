@@ -28,7 +28,7 @@ use conflicts::KillOutcome;
 use ply_engine::prelude::*;
 use std::time::{Duration, Instant};
 use theme::{Palette, Theme};
-use uiprefs::UiPrefs;
+use uiprefs::{UiPrefs, WindowGeometry};
 use widgets::Ui2;
 
 #[cfg(debug_assertions)]
@@ -124,6 +124,12 @@ pub struct App {
     compact_diagram: bool,
     /// The OS title bar is stripped after the first frame, once the window exists.
     framed: bool,
+    /// Window geometry as last written to `ui.toml` (or as placed at start-up),
+    /// so only a real move, resize or maximise is ever saved.
+    window_saved: Option<WindowGeometry>,
+    /// A geometry change and when it was first seen, waiting for the window to
+    /// hold still before it is written.
+    window_pending: Option<(WindowGeometry, Instant)>,
     /// Buttons section: is the profile dropdown open?
     pub profile_menu_open: bool,
     /// Device section: is the HID++ feature list expanded?
@@ -219,6 +225,8 @@ impl App {
             compact_diagram: false,
             status_next_check: Instant::now() + Duration::from_millis(500),
             framed: false,
+            window_saved: None,
+            window_pending: None,
             profile_menu_open: false,
             hidpp_expanded: false,
             picker: None,
@@ -471,6 +479,72 @@ impl App {
         }
         state::set_config(self.draft.clone());
         true
+    }
+
+    /// The window's current geometry in the form `ui.toml` stores it.
+    fn window_geometry() -> Option<WindowGeometry> {
+        let (r, maximized) = chrome::placement()?;
+        Some(WindowGeometry {
+            x: r.left,
+            y: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+            dpi: chrome::canvas_dpi(),
+            maximized,
+        })
+    }
+
+    /// Put the window where `ui.toml` says it last was, then take that as the
+    /// baseline. With nothing saved this leaves the window exactly as
+    /// `make_frameless` sized it.
+    fn restore_window(&mut self) {
+        if let Some(g) = self.prefs.window.filter(|g| g.width > 0 && g.height > 0) {
+            let saved = windows::Win32::Foundation::RECT {
+                left: g.x,
+                top: g.y,
+                right: g.x + g.width,
+                bottom: g.y + g.height,
+            };
+            let r = chrome::scale_rect_to_dpi(saved, g.dpi, chrome::canvas_dpi());
+            chrome::restore_placement(r, g.maximized);
+        }
+        self.window_saved = Self::window_geometry();
+    }
+
+    /// Save the window geometry once it has held still for a second. Called
+    /// every frame; frames keep coming at least once a second from the status
+    /// timer, so a change is written shortly after the drag or resize ends,
+    /// never during it and never every frame.
+    fn track_window(&mut self) {
+        let Some(g) = Self::window_geometry() else {
+            return;
+        };
+        if Some(g) == self.window_saved {
+            self.window_pending = None;
+            return;
+        }
+        match self.window_pending {
+            Some((p, since)) if p == g => {
+                if since.elapsed() >= Duration::from_secs(1) {
+                    self.save_window(g);
+                }
+            }
+            _ => self.window_pending = Some((g, Instant::now())),
+        }
+    }
+
+    /// Write any unsaved geometry now; the window is about to close.
+    pub fn flush_window(&mut self) {
+        if let Some(g) = Self::window_geometry().filter(|g| Some(*g) != self.window_saved) {
+            self.save_window(g);
+        }
+    }
+
+    fn save_window(&mut self, g: WindowGeometry) {
+        self.prefs.window = Some(g);
+        self.prefs.save();
+        self.window_saved = Some(g);
+        self.window_pending = None;
     }
 
     pub fn toggle_theme(&mut self) {
@@ -763,8 +837,11 @@ async fn frame_loop() {
             // miniquad has created the window by the time the first frame is
             // presented, so the HWND is live now.
             chrome::make_frameless(DESIGN_W, DESIGN_H);
+            app.restore_window();
             chrome::start_status_timer();
             app.framed = true;
+        } else {
+            app.track_window();
         }
 
         // blocking_event_loop parks the loop until input arrives; anything
