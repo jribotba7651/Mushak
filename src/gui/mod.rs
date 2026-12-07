@@ -661,7 +661,7 @@ pub const DESIGN_H: f32 = 668.0;
 /// macroquad key -> Win32 virtual-key, for the picker's custom-combo capture.
 /// Modifiers are deliberately absent: they are read separately so that holding
 /// Ctrl and pressing C captures "Ctrl+C", not "Ctrl".
-const KEY_MAP: [(KeyCode, u16); 44] = [
+const KEY_MAP: [(KeyCode, u16); 68] = [
     (KeyCode::A, 0x41),
     (KeyCode::B, 0x42),
     (KeyCode::C, 0x43),
@@ -706,6 +706,35 @@ const KEY_MAP: [(KeyCode, u16); 44] = [
     (KeyCode::Down, 0x28),
     (KeyCode::Tab, 0x09),
     (KeyCode::Space, 0x20),
+    // Enter, Backspace, digits, punctuation and Print Screen, so shortcuts
+    // such as Ctrl+/ (comment toggle) or a bare Enter can be recorded. The
+    // punctuation codes are the US-layout VK_OEM_* keys Windows reports for
+    // those physical keys. Navigation keys that need KEYEVENTF_EXTENDEDKEY
+    // (Delete, Home, End, ...) are left out until the injector sets it.
+    (KeyCode::Enter, 0x0D),
+    (KeyCode::Backspace, 0x08),
+    (KeyCode::Key0, 0x30),
+    (KeyCode::Key1, 0x31),
+    (KeyCode::Key2, 0x32),
+    (KeyCode::Key3, 0x33),
+    (KeyCode::Key4, 0x34),
+    (KeyCode::Key5, 0x35),
+    (KeyCode::Key6, 0x36),
+    (KeyCode::Key7, 0x37),
+    (KeyCode::Key8, 0x38),
+    (KeyCode::Key9, 0x39),
+    (KeyCode::Semicolon, 0xBA),
+    (KeyCode::Equal, 0xBB),
+    (KeyCode::Comma, 0xBC),
+    (KeyCode::Minus, 0xBD),
+    (KeyCode::Period, 0xBE),
+    (KeyCode::Slash, 0xBF),
+    (KeyCode::GraveAccent, 0xC0),
+    (KeyCode::LeftBracket, 0xDB),
+    (KeyCode::Backslash, 0xDC),
+    (KeyCode::RightBracket, 0xDD),
+    (KeyCode::Apostrophe, 0xDE),
+    (KeyCode::PrintScreen, 0x2C),
 ];
 
 /// Entry point for the `--settings` subprocess.
