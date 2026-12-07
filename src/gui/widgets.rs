@@ -170,17 +170,18 @@ pub fn titlebar_buttons(ui: &mut Ui2, app: &mut App) {
         super::Theme::Light => &icons::SUN,
     };
 
-    let max_icon: &'static GraphicAsset = if chrome::is_maximized() {
-        &icons::RESTORE
+    let (max_icon, max_label): (&'static GraphicAsset, _) = if chrome::is_maximized() {
+        (&icons::RESTORE, "Restore")
     } else {
-        &icons::MAXIMIZE
+        (&icons::MAXIMIZE, "Maximise")
     };
 
-    for (id, glyph, hot) in [
-        ("tb_theme", theme_icon, false),
-        ("tb_min", &icons::MINIMIZE, false),
-        ("tb_max", max_icon, false),
-        ("tb_close", &icons::CLOSE, true),
+    // Glyph-only buttons, so screen readers need the label spelled out.
+    for (id, glyph, label, hot) in [
+        ("tb_theme", theme_icon, "Theme", false),
+        ("tb_min", &icons::MINIMIZE, "Minimise", false),
+        ("tb_max", max_icon, max_label, false),
+        ("tb_close", &icons::CLOSE, "Close", true),
     ] {
         let hovered = ui.pointer_over(id);
         let bg = if hovered && hot {
@@ -197,6 +198,7 @@ pub fn titlebar_buttons(ui: &mut Ui2, app: &mut App) {
             .height(fixed!(30.0))
             .corner_radius(8.0)
             .background_color(bg)
+            .accessibility(|a| a.button(label))
             .layout(|l| l.align(CenterX, CenterY))
             .children(|ui| {
                 if ui.just_pressed() {
