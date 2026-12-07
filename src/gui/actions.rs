@@ -133,6 +133,20 @@ pub fn key_name(code: u16) -> String {
         vk::MEDIA_PREV => "Prev".into(),
         vk::MEDIA_STOP => "Stop".into(),
         0x20 => "Space".into(),
+        0x08 => "Backspace".into(),
+        0x2C => "PrtScn".into(),
+        c @ 0x30..=0x39 => ((c as u8) as char).to_string(),
+        0xBA => ";".into(),
+        0xBB => "=".into(),
+        0xBC => ",".into(),
+        0xBD => "-".into(),
+        0xBE => ".".into(),
+        0xBF => "/".into(),
+        0xC0 => "`".into(),
+        0xDB => "[".into(),
+        0xDC => "\\".into(),
+        0xDD => "]".into(),
+        0xDE => "'".into(),
         c @ 0x41..=0x5A => ((c as u8) as char).to_string(),
         c @ 0x70..=0x7B => format!("F{}", c - 0x70 + 1),
         c => format!("{c:#04x}"),
@@ -216,5 +230,19 @@ pub fn display(action: &Action) -> Display {
                 kind: Kind::Custom,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_name;
+
+    #[test]
+    fn punctuation_and_digits_have_readable_keycaps() {
+        assert_eq!(key_name(0xBF), "/");
+        assert_eq!(key_name(0x0D), "Enter");
+        assert_eq!(key_name(0x35), "5");
+        assert_eq!(key_name(0xDC), "\\");
+        assert_eq!(key_name(0x2C), "PrtScn");
     }
 }
