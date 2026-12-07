@@ -234,6 +234,7 @@ pub fn titlebar_buttons(ui: &mut Ui2, app: &mut App) {
 pub fn conflict_banner(ui: &mut Ui2, app: &mut App) {
     let pal = app.pal;
     let names = app.conflict_names.join(", ");
+    let several = app.conflict_names.len() > 1;
     let failure = app.kill_outcome.as_ref().and_then(|o| o.failed.first());
     let tone = if failure.is_some() {
         pal.danger
@@ -267,6 +268,10 @@ pub fn conflict_banner(ui: &mut Ui2, app: &mut App) {
                         Some((name, why)) => (
                             format!("Could not quit {name}"),
                             format!("{why}. {name} can still intercept button presses. Quit it from its tray menu."),
+                        ),
+                        None if several => (
+                            format!("{names} are running"),
+                            "The other apps can intercept button presses. Quit them, then use Resume if Mushak is paused.".into(),
                         ),
                         None => (
                             format!("{names} is running"),
@@ -304,12 +309,18 @@ pub fn conflict_banner(ui: &mut Ui2, app: &mut App) {
                     if ui.just_pressed() {
                         quit = true;
                     }
+                    // The process list can be long (Options+ alone runs
+                    // several executables) and already sits in the title, so
+                    // the button keeps a short, fixed label that cannot
+                    // overflow the banner.
                     let command = if failure.is_some() {
-                        "Retry quit".to_owned()
+                        "Retry quit"
+                    } else if several {
+                        "Quit Logitech apps"
                     } else {
-                        format!("Quit {names}")
+                        "Quit Logitech app"
                     };
-                    ui.text(&command, |t| {
+                    ui.text(command, |t| {
                         t.font(&fonts::SANS_SEMIBOLD)
                             .font_size(14)
                             .color(if failure.is_some() { pal.text } else { pal.warn_ink })
