@@ -5,16 +5,53 @@
 //! for a non-fullscreen window. It does expose the raw `HWND`, so we take the
 //! window over after creation and restyle it ourselves.
 
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
 use ply_engine::prelude::miniquad;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetDoubleClickTime, GetKeyState, ReleaseCapture, VK_LBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, PostMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, HTCAPTION,
-    SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOZORDER, SW_MINIMIZE, WINDOW_EX_STYLE,
-    WM_LBUTTONUP, WM_NCLBUTTONDOWN, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
+    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed,
+    PostMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, HTCAPTION,
+    SET_WINDOW_POS_FLAGS, SM_CXDOUBLECLK, SM_CXDRAG, SM_CYDOUBLECLK, SM_CYDRAG, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_LBUTTONUP, WM_NCLBUTTONDOWN, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX,
     WS_MINIMIZEBOX, WS_POPUP, WS_SIZEBOX, WS_SYSMENU, WS_VISIBLE,
 };
+
+// Maximise state lives in thread-locals rather than a `Mutex`. Everything here
+// runs on the UI thread, and several of these functions call `SetWindowPos`,
+// which sends `WM_SIZE`/`WM_WINDOWPOSCHANGED` synchronously into miniquad's
+// window procedure — which, inside a modal size/move loop, runs a whole frame
+// off `WM_TIMER`, and that frame asks `is_maximized()`. A `Mutex` held across
+// such a call would deadlock on re-entry; a `Cell` is only ever read or written
+// in one step, so re-entry can at worst see the value from before the call.
+thread_local! {
+    /// Where the window was before we filled the work area; `Some` while
+    /// maximised by us.
+    ///
+    /// We maximise by hand instead of `ShowWindow(SW_MAXIMIZE)`: a `WS_POPUP`
+    /// window has no caption, and Windows then sizes a maximised window to the
+    /// whole monitor, covering the taskbar. Filling `rcWork` ourselves keeps
+    /// the taskbar visible without subclassing miniquad's window procedure.
+    static RESTORE_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
+
+    /// When and where the title bar was last pressed, for double-click
+    /// detection.
+    static LAST_TITLEBAR_PRESS: Cell<Option<(Instant, POINT)>> = const { Cell::new(None) };
+
+    /// Where a press on a maximised window's title bar began. The window is
+    /// only restored once the pointer has moved past the drag threshold, so
+    /// the first press of a double-click does not shrink it.
+    static PENDING_DRAG: Cell<Option<POINT>> = const { Cell::new(None) };
+}
 
 /// The main window's HWND, or `None` before the window exists.
 fn hwnd() -> Option<HWND> {
@@ -76,6 +113,9 @@ pub fn make_frameless(logical_w: f32, logical_h: f32) {
         right: (logical_w * scale) as i32,
         bottom: (logical_h * scale) as i32,
     };
+    // An explicit size means the window no longer fills the work area, so the
+    // Restore glyph would lie and un-maximising would jump somewhere stale.
+    RESTORE_RECT.set(None);
     unsafe {
         SetWindowLongPtrW(h, GWL_STYLE, style.0 as isize);
         let dpi = (96.0 * scale) as u32;
@@ -150,9 +190,324 @@ pub fn begin_drag() {
     }
 }
 
+/// Whether the window is maximised, either by us (filling the work area) or by
+/// Windows itself (Win+Up, or Aero Snap to the top edge).
+///
+/// The remembered restore rect alone is not trusted: the user may have resized
+/// an edge or snapped the window since. So while one is held the window rect is
+/// compared against where a maximised window would sit; if they differ the
+/// window is no longer maximised and the restore rect is dropped. That is two
+/// cheap Win32 queries a frame, and frames only run on input.
+pub fn is_maximized() -> bool {
+    let Some(h) = hwnd() else { return false };
+    if unsafe { IsZoomed(h) }.as_bool() {
+        return true;
+    }
+    if RESTORE_RECT.get().is_none() {
+        return false;
+    }
+    // A minimised window reports a rect far off-screen; it is still maximised
+    // underneath and will come back that way.
+    if unsafe { IsIconic(h) }.as_bool() {
+        return true;
+    }
+    match (window_rect(h), maximised_target(h)) {
+        (Some(now), Some(target)) if now == target => true,
+        (Some(_), Some(_)) => {
+            tracing::debug!("window no longer fills the work area; forgetting restore rect");
+            RESTORE_RECT.set(None);
+            false
+        }
+        // Cannot tell; keep what we believed.
+        _ => true,
+    }
+}
+
+/// Fill the monitor's work area, or go back to the size and place it had.
+pub fn toggle_maximize() {
+    let Some(h) = hwnd() else { return };
+    PENDING_DRAG.set(None);
+    if unsafe { IsZoomed(h) }.as_bool() {
+        // Maximised by Windows (Win+Up or snap), so let Windows undo it.
+        unsafe {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+    } else if is_maximized() {
+        if let Some(r) = RESTORE_RECT.take() {
+            set_window_rect(h, r);
+            tracing::debug!("window restored");
+        }
+    } else {
+        let (Some(current), Some(target)) = (window_rect(h), maximised_target(h)) else {
+            tracing::warn!("could not read the window or monitor rect; not maximising");
+            return;
+        };
+        // Record the restore rect first so a frame run from inside
+        // SetWindowPos already sees the window as maximised.
+        RESTORE_RECT.set(Some(current));
+        set_window_rect(h, target);
+        tracing::debug!("window maximised to work area");
+    }
+    miniquad::window::schedule_update();
+}
+
+/// A press on the title bar's empty space or brand: a double-click toggles
+/// maximise, a single press starts a native drag. On a window we maximised the
+/// drag is deferred to [`poll_titlebar_drag`], which restores the old size
+/// under the pointer first, as Windows does for its own maximised windows.
+pub fn titlebar_press() {
+    let mut p = POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        begin_drag();
+        return;
+    }
+    let now = Instant::now();
+    let window = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+    let (cx, cy) = unsafe {
+        (
+            GetSystemMetrics(SM_CXDOUBLECLK),
+            GetSystemMetrics(SM_CYDOUBLECLK),
+        )
+    };
+    let double = LAST_TITLEBAR_PRESS
+        .get()
+        .is_some_and(|(t, q)| is_double_click(now - t, window, q, p, cx, cy));
+    // A third press starts a new pair rather than toggling again.
+    LAST_TITLEBAR_PRESS.set(if double { None } else { Some((now, p)) });
+    if double {
+        toggle_maximize();
+        return;
+    }
+    let ours = hwnd().is_some_and(|h| !unsafe { IsZoomed(h) }.as_bool()) && is_maximized();
+    if ours {
+        PENDING_DRAG.set(Some(p));
+    } else {
+        begin_drag();
+    }
+}
+
+/// Call once a frame. Finishes a drag deferred by [`titlebar_press`]: once the
+/// pointer has moved past the system drag threshold with the button still
+/// held, put the window back to its normal size under the pointer and hand the
+/// drag to Windows. A release before that cancels it.
+pub fn poll_titlebar_drag() {
+    let Some(start) = PENDING_DRAG.get() else {
+        return;
+    };
+    // GetKeyState follows the message queue (and swapped buttons), which is
+    // what the press we are continuing came through.
+    if unsafe { GetKeyState(i32::from(VK_LBUTTON.0)) } >= 0 {
+        PENDING_DRAG.set(None);
+        return;
+    }
+    let mut p = POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return;
+    }
+    let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+    if (p.x - start.x).abs() <= dx && (p.y - start.y).abs() <= dy {
+        return;
+    }
+    PENDING_DRAG.set(None);
+    restore_under_cursor(p);
+    begin_drag();
+}
+
+/// Restore the pre-maximise size so the drag that follows carries a
+/// normal-sized window, keeping the pointer at the same relative x.
+fn restore_under_cursor(cursor: POINT) {
+    let Some(h) = hwnd() else { return };
+    let Some(restore) = RESTORE_RECT.take() else {
+        return;
+    };
+    let (Some(maxed), Some(work)) = (window_rect(h), work_area(h)) else {
+        set_window_rect(h, restore);
+        return;
+    };
+    set_window_rect(h, rect_under_cursor(maxed, restore, cursor, work));
+}
+
+/// Whether a press at `now` is the second half of a double-click begun at
+/// `first`, per the system's double-click time and rectangle (`cx` by `cy`,
+/// centred on the first press).
+fn is_double_click(
+    since: Duration,
+    window: Duration,
+    first: POINT,
+    now: POINT,
+    cx: i32,
+    cy: i32,
+) -> bool {
+    since <= window && (now.x - first.x).abs() <= cx / 2 && (now.y - first.y).abs() <= cy / 2
+}
+
+/// Where a window we maximised goes back to when dragged: `restore`'s size,
+/// placed so the pointer sits at the same fraction of the width (and the same
+/// distance below the top) as it did on the maximised window `maxed`, then
+/// clamped onto the work area. The pointer stays inside the result as long as
+/// it is inside `work`.
+fn rect_under_cursor(maxed: RECT, restore: RECT, cursor: POINT, work: RECT) -> RECT {
+    let w = (restore.right - restore.left)
+        .min(work.right - work.left)
+        .max(1);
+    let h = (restore.bottom - restore.top)
+        .min(work.bottom - work.top)
+        .max(1);
+    let maxed_w = (maxed.right - maxed.left).max(1);
+    let frac = f64::from(cursor.x - maxed.left) / f64::from(maxed_w);
+    let left = cursor.x - (frac * f64::from(w)).round() as i32;
+    let top = maxed.top;
+    let left = left.clamp(work.left, work.right - w);
+    let top = top.clamp(work.top, work.bottom - h);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+/// The outer window rect that puts the *client* area exactly on `work`. The
+/// resize border hangs off the work area, as it does on a real maximised
+/// window, so the canvas reaches the screen edges instead of stopping a
+/// border-width short.
+fn fill_work_area(work: RECT, border: RECT) -> RECT {
+    RECT {
+        left: work.left + border.left,
+        top: work.top + border.top,
+        right: work.right + border.right,
+        bottom: work.bottom + border.bottom,
+    }
+}
+
+fn window_rect(h: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(h, &mut r) }.ok().map(|()| r)
+}
+
+/// The work area (monitor minus taskbar) of the monitor the window is mostly
+/// on, in physical pixels.
+fn work_area(h: HWND) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcWork)
+    }
+}
+
+/// Where the window sits when maximised by us on its current monitor.
+fn maximised_target(h: HWND) -> Option<RECT> {
+    let work = work_area(h)?;
+    // AdjustWindowRect on an empty client rect yields the border on each side
+    // (negative left/top, positive right/bottom) at the window's current DPI.
+    let mut border = RECT::default();
+    unsafe {
+        let style = WINDOW_STYLE(GetWindowLongPtrW(h, GWL_STYLE) as u32);
+        let dpi = match GetDpiForWindow(h) {
+            0 => (96.0 * miniquad::window::dpi_scale().max(1.0)) as u32,
+            d => d,
+        };
+        AdjustWindowRectExForDpi(&mut border, style, false, WINDOW_EX_STYLE(0), dpi).ok()?;
+    }
+    Some(fill_work_area(work, border))
+}
+
+fn set_window_rect(h: HWND, r: RECT) {
+    unsafe {
+        let _ = SetWindowPos(
+            h,
+            None,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0 | SWP_NOACTIVATE.0),
+        );
+    }
+}
+
 pub fn minimize() {
     let Some(h) = hwnd() else { return };
     unsafe {
         let _ = ShowWindow(h, SW_MINIMIZE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    const WORK: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+
+    #[test]
+    fn restored_window_keeps_pointer_at_same_fraction() {
+        let maxed = rect(-8, -8, 1928, 1048);
+        let restore = rect(300, 200, 1268, 868); // 968 wide
+                                                 // Pointer halfway across the maximised window.
+        let r = rect_under_cursor(maxed, restore, POINT { x: 960, y: 10 }, WORK);
+        assert_eq!(r.right - r.left, 968);
+        assert_eq!(r.bottom - r.top, 668);
+        assert!((r.left + 484 - 960).abs() <= 1, "{r:?}");
+    }
+
+    #[test]
+    fn restored_window_is_clamped_onto_work_area() {
+        let maxed = rect(-8, -8, 1928, 1048);
+        let restore = rect(300, 200, 1268, 868);
+        for x in [0, 5, 1915, 1919] {
+            let p = POINT { x, y: 10 };
+            let r = rect_under_cursor(maxed, restore, p, WORK);
+            assert!(r.left >= WORK.left && r.right <= WORK.right, "{x}: {r:?}");
+            assert!(r.top >= WORK.top && r.bottom <= WORK.bottom, "{x}: {r:?}");
+            assert!(
+                r.left <= p.x && p.x <= r.right,
+                "pointer must stay on the window"
+            );
+        }
+    }
+
+    #[test]
+    fn restored_window_larger_than_work_area_shrinks() {
+        let maxed = rect(-8, -8, 1928, 1048);
+        let restore = rect(0, 0, 3000, 2000);
+        let r = rect_under_cursor(maxed, restore, POINT { x: 100, y: 10 }, WORK);
+        assert_eq!(r, WORK);
+    }
+
+    #[test]
+    fn maximised_client_area_covers_work_area_exactly() {
+        let border = rect(-8, -8, 8, 8);
+        let work = rect(1920, 0, 3840, 1040);
+        assert_eq!(fill_work_area(work, border), rect(1912, -8, 3848, 1048));
+    }
+
+    #[test]
+    fn double_click_needs_time_and_nearness() {
+        let ms = Duration::from_millis;
+        let a = POINT { x: 100, y: 100 };
+        let near = POINT { x: 102, y: 101 };
+        let far = POINT { x: 110, y: 100 };
+        assert!(is_double_click(ms(200), ms(500), a, near, 4, 4));
+        assert!(!is_double_click(ms(600), ms(500), a, near, 4, 4));
+        assert!(!is_double_click(ms(200), ms(500), a, far, 4, 4));
     }
 }

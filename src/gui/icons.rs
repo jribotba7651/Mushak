@@ -40,6 +40,8 @@ icon!(G_RIGHT, "g_right");
 icon!(MOON, "moon");
 icon!(SUN, "sun");
 icon!(MINIMIZE, "minimize");
+icon!(MAXIMIZE, "maximize");
+icon!(RESTORE, "restore");
 icon!(CLOSE, "close");
 icon!(CLOSE_SMALL, "close_small");
 

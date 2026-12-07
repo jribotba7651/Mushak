@@ -855,6 +855,9 @@ fn window(ui: &mut Ui2, app: &mut App) {
 fn titlebar(ui: &mut Ui2, app: &mut App) {
     let pal = app.pal;
     let paused = app.device_view.paused;
+    // A press on a maximised title bar only becomes a drag once the pointer
+    // moves; this frame may be the one where it does.
+    chrome::poll_titlebar_drag();
     ui.element()
         .id("titlebar")
         .width(grow!())
@@ -877,7 +880,7 @@ fn titlebar(ui: &mut Ui2, app: &mut App) {
                 .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(11))
                 .children(|ui| {
                     if ui.just_pressed() {
-                        chrome::begin_drag();
+                        chrome::titlebar_press();
                     }
                     widgets::icon(
                         ui,
@@ -929,7 +932,7 @@ fn titlebar(ui: &mut Ui2, app: &mut App) {
                 .height(grow!())
                 .children(|ui| {
                     if ui.just_pressed() {
-                        chrome::begin_drag();
+                        chrome::titlebar_press();
                     }
                 });
             widgets::titlebar_buttons(ui, app);

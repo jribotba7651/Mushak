@@ -157,11 +157,12 @@ pub fn icon(ui: &mut Ui2, asset: &'static GraphicAsset, size: f32, tint: Color) 
         .empty();
 }
 
-/// Theme toggle, minimise, close-to-tray.
+/// Theme toggle, minimise, maximise/restore, close-to-tray.
 pub fn titlebar_buttons(ui: &mut Ui2, app: &mut App) {
     let pal = app.pal;
     let mut toggle = false;
     let mut minimize = false;
+    let mut maximize = false;
     let mut close = false;
 
     let theme_icon: &'static GraphicAsset = match app.prefs.theme {
@@ -169,9 +170,16 @@ pub fn titlebar_buttons(ui: &mut Ui2, app: &mut App) {
         super::Theme::Light => &icons::SUN,
     };
 
+    let max_icon: &'static GraphicAsset = if chrome::is_maximized() {
+        &icons::RESTORE
+    } else {
+        &icons::MAXIMIZE
+    };
+
     for (id, glyph, hot) in [
         ("tb_theme", theme_icon, false),
         ("tb_min", &icons::MINIMIZE, false),
+        ("tb_max", max_icon, false),
         ("tb_close", &icons::CLOSE, true),
     ] {
         let hovered = ui.pointer_over(id);
@@ -195,6 +203,7 @@ pub fn titlebar_buttons(ui: &mut Ui2, app: &mut App) {
                     match id {
                         "tb_theme" => toggle = true,
                         "tb_min" => minimize = true,
+                        "tb_max" => maximize = true,
                         _ => close = true,
                     }
                 }
@@ -207,6 +216,9 @@ pub fn titlebar_buttons(ui: &mut Ui2, app: &mut App) {
     }
     if minimize {
         chrome::minimize();
+    }
+    if maximize {
+        chrome::toggle_maximize();
     }
     if close {
         // This process *is* the settings window; the resident owns the tray and
