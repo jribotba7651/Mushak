@@ -393,6 +393,30 @@ async fn check(output: PathBuf) {
     settle(&mut ply, &mut app).await;
     snapshot(&output, "01-mouse-dark");
 
+    // A wide (e.g. maximised) window centres the content column, and the title
+    // bar keeps minimise, maximise and close in order at its right edge.
+    chrome::make_frameless(1600.0, DESIGN_H);
+    settle(&mut ply, &mut app).await;
+    let content = ply.bounding_box("settings_content").unwrap();
+    let column = ply.bounding_box("content_column").unwrap();
+    let left_gap = column.x - content.x;
+    let right_gap = content.x + content.width - (column.x + column.width);
+    assert!(
+        column.width <= 824.5,
+        "column must stop at 824pt: {column:?}"
+    );
+    assert!(
+        left_gap > 100.0 && (left_gap - right_gap).abs() <= 8.0,
+        "column must be centred: {column:?} in {content:?}"
+    );
+    let [min, max, close] =
+        ["tb_min", "tb_max", "tb_close"].map(|id| ply.bounding_box(id).unwrap());
+    assert!(min.x < max.x && max.x < close.x);
+    assert!(close.x + close.width <= screen_width() + 0.5);
+    snapshot(&output, "01b-wide-window");
+    chrome::make_frameless(DESIGN_W, DESIGN_H);
+    settle(&mut ply, &mut app).await;
+
     if std::env::args().any(|arg| arg == "--review-tooltip") {
         crate::tray::preview_tooltip().await;
         std::process::exit(0);

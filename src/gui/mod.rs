@@ -1017,8 +1017,12 @@ fn content(ui: &mut Ui2, app: &mut App) {
                     .track_color(pal.win)
             })
         })
+        // The column stops at 824pt; centre it so a maximised or wide window
+        // does not leave all the extra space on the right.
+        .layout(|l| l.align(CenterX, Top))
         .children(|ui| {
             ui.element()
+                .id("content_column")
                 .width(grow!(0.0, 824.0))
                 .height(fit!())
                 .layout(|l| l.direction(TopToBottom).padding((24, 28, 24, 28)))
