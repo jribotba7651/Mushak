@@ -35,8 +35,10 @@ pub struct UiPrefs {
 /// display scale changed between runs the size is rescaled and the window keeps
 /// its size in points, which is what Ply lays out against.
 ///
-/// Every field defaults, so a hand-edited or partial table cannot make the rest
-/// of `ui.toml` (theme, button names) fail to load; a zero size is ignored.
+/// Every field defaults, so a table with *missing* fields cannot make the rest
+/// of `ui.toml` (theme, button names) fail to load. A wrongly typed value (say
+/// `x = "left"`) still fails the whole file, as it would for any other field.
+/// Out-of-range numbers parse but are rejected when the window is restored.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(default)]
 pub struct WindowGeometry {

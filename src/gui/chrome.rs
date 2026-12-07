@@ -138,7 +138,7 @@ pub fn make_frameless(logical_w: f32, logical_h: f32) {
     RESTORE_RECT.set(None);
     unsafe {
         SetWindowLongPtrW(h, GWL_STYLE, style.0 as isize);
-        let dpi = (96.0 * scale) as u32;
+        let dpi = canvas_dpi();
         if AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi).is_err() {
             tracing::warn!("AdjustWindowRectExForDpi failed; window may be a few px short");
         }
@@ -542,25 +542,66 @@ pub fn restore_placement(normal: RECT, maximized: bool) {
     );
 }
 
-/// `r` resized from `from_dpi` to `to_dpi` about its top-left corner, so a
-/// window keeps its size in points when the display scale changed between
-/// runs.
-pub fn scale_rect_to_dpi(r: RECT, from_dpi: u32, to_dpi: u32) -> RECT {
-    if from_dpi == 0 || from_dpi == to_dpi {
-        return r;
+/// Win32 window coordinates and sizes are 16-bit at heart; anything outside
+/// this is a hand-edited or corrupt `ui.toml`, not a real window.
+const WIN32_COORD_MAX: i32 = 32767;
+
+/// The smallest window a restored geometry may produce, in points. Below this
+/// the layout is unusable, and a saved size that small is more likely a mistake
+/// than a choice.
+const MIN_RESTORED_PT: (i32, i32) = (480, 320);
+
+/// The saved normal rect, rescaled from `saved_dpi` to `canvas_dpi` so the
+/// window keeps its size in points if the display scale changed between runs,
+/// and grown to at least [`MIN_RESTORED_PT`]. `None` if the saved values are
+/// outside what Win32 can represent, so hand-edited numbers can neither
+/// overflow the arithmetic nor place the window somewhere absurd.
+///
+/// A missing or implausible `saved_dpi` (outside 48..=960) means "measured at
+/// the current DPI": the size is kept as is rather than scaled by nonsense.
+pub fn saved_normal_rect(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    saved_dpi: u32,
+    canvas_dpi: u32,
+) -> Option<RECT> {
+    let coord = -WIN32_COORD_MAX..=WIN32_COORD_MAX;
+    let size = 1..=WIN32_COORD_MAX;
+    if !coord.contains(&x)
+        || !coord.contains(&y)
+        || !size.contains(&width)
+        || !size.contains(&height)
+    {
+        return None;
     }
-    let scale = |v: i32| (i64::from(v) * i64::from(to_dpi) / i64::from(from_dpi)) as i32;
-    RECT {
-        left: r.left,
-        top: r.top,
-        right: r.left + scale(r.right - r.left),
-        bottom: r.top + scale(r.bottom - r.top),
-    }
+    let canvas = i64::from(canvas_dpi.max(1));
+    let from = if (48..=960).contains(&saved_dpi) {
+        i64::from(saved_dpi)
+    } else {
+        canvas
+    };
+    let px = |v: i32, at: i64| i64::from(v) * canvas / at;
+    let fit =
+        |v: i64, min_pt: i32| v.max(px(min_pt, 96)).clamp(1, i64::from(WIN32_COORD_MAX)) as i32;
+    let w = fit(px(width, from), MIN_RESTORED_PT.0);
+    let h = fit(px(height, from), MIN_RESTORED_PT.1);
+    Some(RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    })
 }
 
 /// `r` shrunk to fit `work` if it is larger, then moved the least distance
 /// that puts it wholly inside.
 fn fit_onto_work_area(r: RECT, work: RECT) -> RECT {
+    // `clamp` panics when min > max; with no usable work area, leave it be.
+    if is_empty(work) {
+        return r;
+    }
     let w = (r.right - r.left).clamp(1, (work.right - work.left).max(1));
     let h = (r.bottom - r.top).clamp(1, (work.bottom - work.top).max(1));
     let left = r.left.clamp(work.left, work.right - w);
@@ -674,10 +715,49 @@ mod tests {
 
     #[test]
     fn saved_rect_is_rescaled_for_a_new_dpi() {
-        let r = rect(10, 20, 10 + 1452, 20 + 1002); // 968x668pt at 150%
-        assert_eq!(scale_rect_to_dpi(r, 144, 96), rect(10, 20, 978, 688));
-        assert_eq!(scale_rect_to_dpi(r, 144, 144), r);
-        assert_eq!(scale_rect_to_dpi(r, 0, 96), r);
+        // 968x668pt saved at 150%, opened at 100%.
+        let r = saved_normal_rect(10, 20, 1452, 1002, 144, 96);
+        assert_eq!(r, Some(rect(10, 20, 978, 688)));
+        assert_eq!(
+            saved_normal_rect(10, 20, 1452, 1002, 144, 144),
+            Some(rect(10, 20, 1462, 1022))
+        );
+        // Unknown DPI: keep the size.
+        assert_eq!(
+            saved_normal_rect(10, 20, 968, 668, 0, 96),
+            Some(rect(10, 20, 978, 688))
+        );
+    }
+
+    #[test]
+    fn saved_rect_gets_a_minimum_size() {
+        assert_eq!(
+            saved_normal_rect(0, 0, 10, 10, 96, 96),
+            Some(rect(0, 0, 480, 320))
+        );
+        // At 200% the minimum is in points, so twice the pixels.
+        assert_eq!(
+            saved_normal_rect(0, 0, 10, 10, 192, 192),
+            Some(rect(0, 0, 960, 640))
+        );
+    }
+
+    #[test]
+    fn out_of_range_saved_values_are_rejected() {
+        assert_eq!(saved_normal_rect(0, 0, 0, 668, 96, 96), None);
+        assert_eq!(saved_normal_rect(0, 0, 968, -5, 96, 96), None);
+        assert_eq!(saved_normal_rect(40000, 0, 968, 668, 96, 96), None);
+        assert_eq!(saved_normal_rect(0, i32::MIN, 968, 668, 96, 96), None);
+        assert_eq!(saved_normal_rect(0, 0, i32::MAX, 668, 96, 96), None);
+        // Huge DPI ratios saturate rather than overflow.
+        let r = saved_normal_rect(32767, 0, 32767, 668, 48, 960).unwrap();
+        assert_eq!(r.right - r.left, 32767);
+    }
+
+    #[test]
+    fn empty_work_area_leaves_saved_rect_alone() {
+        let r = rect(100, 100, 1068, 768);
+        assert_eq!(fit_onto_work_area(r, rect(0, 0, 0, 0)), r);
     }
 
     #[test]

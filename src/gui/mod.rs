@@ -498,15 +498,18 @@ impl App {
     /// baseline. With nothing saved this leaves the window exactly as
     /// `make_frameless` sized it.
     fn restore_window(&mut self) {
-        if let Some(g) = self.prefs.window.filter(|g| g.width > 0 && g.height > 0) {
-            let saved = windows::Win32::Foundation::RECT {
-                left: g.x,
-                top: g.y,
-                right: g.x + g.width,
-                bottom: g.y + g.height,
-            };
-            let r = chrome::scale_rect_to_dpi(saved, g.dpi, chrome::canvas_dpi());
-            chrome::restore_placement(r, g.maximized);
+        if let Some(g) = self.prefs.window {
+            match chrome::saved_normal_rect(
+                g.x,
+                g.y,
+                g.width,
+                g.height,
+                g.dpi,
+                chrome::canvas_dpi(),
+            ) {
+                Some(r) => chrome::restore_placement(r, g.maximized),
+                None => tracing::warn!("ignoring out-of-range window geometry in ui.toml"),
+            }
         }
         self.window_saved = Self::window_geometry();
     }
