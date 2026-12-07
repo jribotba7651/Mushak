@@ -652,6 +652,27 @@ async fn check(output: PathBuf) {
     chrome::make_frameless(DESIGN_W, DESIGN_H);
     settle(&mut ply, &mut app).await;
 
+    // Options+ runs as several executables. The banner's button keeps a short
+    // label instead of repeating them, so it fits even a small window.
+    app.conflict_names = vec![
+        "logioptionsplus_agent.exe".into(),
+        "logioptionsplus_appbroker.exe".into(),
+        "logioptionsplus_updater.exe".into(),
+    ];
+    app.conflict_dismissed = false;
+    chrome::make_frameless(720.0, 540.0);
+    settle(&mut ply, &mut app).await;
+    let quit = ply.bounding_box("banner_quit").unwrap();
+    let dismiss = ply.bounding_box("banner_ignore").unwrap();
+    assert!(
+        quit.width < 220.0 && dismiss.x + dismiss.width <= screen_width() + 0.5,
+        "banner buttons must fit: {quit:?}, {dismiss:?}"
+    );
+    snapshot(&output, "07b-conflict-several");
+    app.conflict_dismissed = true;
+    chrome::make_frameless(DESIGN_W, DESIGN_H);
+    settle(&mut ply, &mut app).await;
+
     app.device_view.device.connected = false;
     app.device_view.device.capabilities = Default::default();
     settle(&mut ply, &mut app).await;
