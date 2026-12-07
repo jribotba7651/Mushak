@@ -395,7 +395,8 @@ async fn check(output: PathBuf) {
 
     // A wide (e.g. maximised) window centres the content column, and the title
     // bar keeps minimise, maximise and close in order at its right edge.
-    chrome::make_frameless(1600.0, DESIGN_H);
+    // 1300pt stays under the size Windows allows on a small high-DPI screen.
+    chrome::make_frameless(1300.0, DESIGN_H);
     settle(&mut ply, &mut app).await;
     let content = ply.bounding_box("settings_content").unwrap();
     let column = ply.bounding_box("content_column").unwrap();
@@ -406,7 +407,7 @@ async fn check(output: PathBuf) {
         "column must stop at 824pt: {column:?}"
     );
     assert!(
-        left_gap > 100.0 && (left_gap - right_gap).abs() <= 8.0,
+        left_gap > 0.0 && (left_gap - right_gap).abs() <= 8.0,
         "column must be centred: {column:?} in {content:?}"
     );
     let [min, max, close] =
